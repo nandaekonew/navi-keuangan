@@ -42,7 +42,13 @@ export function CategoryModal({
       setIcon(categoryToEdit.icon || 'Tag');
       setColor(categoryToEdit.color || '#10b981');
 
-      const existingBudget = budgets.find((b) => b.category_id === categoryToEdit.id);
+      const now = new Date();
+      const existingBudget = budgets.find(
+        (b) =>
+          b.category_id === categoryToEdit.id &&
+          b.month === now.getMonth() + 1 &&
+          b.year === now.getFullYear()
+      );
       if (existingBudget && existingBudget.target_amount > 0) {
         setTargetAmount(existingBudget.target_amount);
         setTargetStr(existingBudget.target_amount.toLocaleString('id-ID'));
@@ -79,7 +85,7 @@ export function CategoryModal({
         is_budgeted: type === 'expense' && targetAmount > 0,
       });
 
-      if (type === 'expense' && targetAmount > 0) {
+      if (type === 'expense') {
         setBudget(categoryToEdit.id, targetAmount);
       }
     } else {

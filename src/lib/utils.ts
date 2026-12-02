@@ -45,6 +45,28 @@ export function formatDateIndo(dateStr: string | Date): string {
 }
 
 /**
+ * Check whether a transaction date string (YYYY-MM-DD or ISO) falls in the given 1-based month and year
+ */
+export function isTransactionInMonth(
+  dateStr: string,
+  month1Based: number,
+  year: number
+): boolean {
+  if (!dateStr) return false;
+  const isoDatePart = dateStr.split('T')[0];
+  const parts = isoDatePart.split('-');
+  if (parts.length === 3) {
+    const y = Number(parts[0]);
+    const m = Number(parts[1]);
+    if (!Number.isNaN(y) && !Number.isNaN(m)) {
+      return y === year && m === month1Based;
+    }
+  }
+  const d = new Date(dateStr);
+  return !Number.isNaN(d.getTime()) && d.getMonth() + 1 === month1Based && d.getFullYear() === year;
+}
+
+/**
  * Generate 6-8 digit random invite code
  */
 export function generateInviteCode(): string {

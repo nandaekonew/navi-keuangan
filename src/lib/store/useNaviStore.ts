@@ -270,6 +270,21 @@ const initialInstallments: Installment[] = [
   },
 ];
 
+// Synchronization guards to prevent focus/realtime syncs from resurrecting deleted transactions
+let txMutationEpoch = 0;
+const deletedTxTombstones = new Map<string, number>();
+const pendingUpsertTxs = new Map<string, Transaction>();
+const TOMBSTONE_TTL_MS = 15000;
+
+function purgeExpiredTombstones() {
+  const now = Date.now();
+  deletedTxTombstones.forEach((ts, id) => {
+    if (now - ts > TOMBSTONE_TTL_MS) {
+      deletedTxTombstones.delete(id);
+    }
+  });
+}
+
 interface NaviStoreState {
   household: Household;
   currentUser: UserProfile;
@@ -465,28 +480,34 @@ export const useNaviStore = create<NaviStoreState>()(
       addTransaction: (data) => {
         const state = get();
         const txId = `tx-${Date.now()}`;
+        const amount = Number(data.amount) || 0;
         const newTx: Transaction = {
           ...data,
+          amount,
           id: txId,
           household_id: state.household.id,
           user_id: state.currentUser.id,
           created_at: new Date().toISOString(),
         };
 
+        txMutationEpoch += 1;
+        pendingUpsertTxs.set(newTx.id, newTx);
+
         // Update saldo akun terkait secara atomik
         const updatedAccounts = state.accounts.map((acc) => {
+          const bal = Number(acc.balance) || 0;
           if (data.type === 'income' && acc.id === data.account_id) {
-            return { ...acc, balance: acc.balance + data.amount };
+            return { ...acc, balance: bal + amount };
           }
           if (data.type === 'expense' && acc.id === data.account_id) {
-            return { ...acc, balance: acc.balance - data.amount };
+            return { ...acc, balance: bal - amount };
           }
           if (data.type === 'transfer') {
             if (acc.id === data.account_id) {
-              return { ...acc, balance: acc.balance - data.amount };
+              return { ...acc, balance: bal - amount };
             }
             if (acc.id === data.destination_account_id) {
-              return { ...acc, balance: acc.balance + data.amount };
+              return { ...acc, balance: bal + amount };
             }
           }
           return acc;
@@ -497,35 +518,46 @@ export const useNaviStore = create<NaviStoreState>()(
           accounts: updatedAccounts,
         });
 
-        // Sync ke Supabase jika aktif
+        // Sync ke Supabase jika aktif (insert transaksi terlebih dahulu sebelum update saldo)
         if (isSupabaseConfigured()) {
           const supabase = createClient();
-          supabase.from('transactions').insert([
-            {
-              id: newTx.id,
-              household_id: newTx.household_id,
-              account_id: newTx.account_id,
-              destination_account_id: newTx.destination_account_id,
-              category_id: newTx.category_id,
-              user_id: newTx.user_id,
-              type: newTx.type,
-              amount: newTx.amount,
-              transaction_date: newTx.transaction_date,
-              description: newTx.description,
-              receipt_url: newTx.receipt_url,
-            },
-          ]).then();
+          void (async () => {
+            try {
+              const { error: insertErr } = await supabase.from('transactions').insert([
+                {
+                  id: newTx.id,
+                  household_id: newTx.household_id,
+                  account_id: newTx.account_id,
+                  destination_account_id: newTx.destination_account_id,
+                  category_id: newTx.category_id,
+                  user_id: newTx.user_id,
+                  type: newTx.type,
+                  amount: newTx.amount,
+                  transaction_date: newTx.transaction_date,
+                  description: newTx.description,
+                  receipt_url: newTx.receipt_url,
+                },
+              ]);
+              if (insertErr) {
+                console.error('Error inserting transaction to Supabase:', insertErr);
+              }
 
-          const updatedSource = updatedAccounts.find((a) => a.id === data.account_id);
-          if (updatedSource) {
-            supabase.from('accounts').update({ balance: updatedSource.balance }).eq('id', updatedSource.id).then();
-          }
-          if (data.type === 'transfer' && data.destination_account_id) {
-            const updatedDest = updatedAccounts.find((a) => a.id === data.destination_account_id);
-            if (updatedDest) {
-              supabase.from('accounts').update({ balance: updatedDest.balance }).eq('id', updatedDest.id).then();
+              const updatedSource = updatedAccounts.find((a) => a.id === data.account_id);
+              if (updatedSource) {
+                await supabase.from('accounts').update({ balance: updatedSource.balance }).eq('id', updatedSource.id);
+              }
+              if (data.type === 'transfer' && data.destination_account_id) {
+                const updatedDest = updatedAccounts.find((a) => a.id === data.destination_account_id);
+                if (updatedDest) {
+                  await supabase.from('accounts').update({ balance: updatedDest.balance }).eq('id', updatedDest.id);
+                }
+              }
+            } finally {
+              pendingUpsertTxs.delete(newTx.id);
             }
-          }
+          })();
+        } else {
+          pendingUpsertTxs.delete(newTx.id);
         }
       },
 
@@ -534,35 +566,41 @@ export const useNaviStore = create<NaviStoreState>()(
         const oldTx = state.transactions.find((t) => t.id === id);
         if (!oldTx) return;
 
+        const oldAmount = Number(oldTx.amount) || 0;
+        const newAmount = updatedData.amount !== undefined ? Number(updatedData.amount) || 0 : oldAmount;
         const newTx: Transaction = {
           ...oldTx,
           ...updatedData,
+          amount: newAmount,
         };
+
+        txMutationEpoch += 1;
+        pendingUpsertTxs.set(id, newTx);
 
         // 1. Rollback efek saldo transaksi lama
         let currentAccounts = state.accounts.map((acc) => {
-          let bal = acc.balance;
+          let bal = Number(acc.balance) || 0;
           if (oldTx.type === 'income' && acc.id === oldTx.account_id) {
-            bal -= oldTx.amount;
+            bal -= oldAmount;
           } else if (oldTx.type === 'expense' && acc.id === oldTx.account_id) {
-            bal += oldTx.amount;
+            bal += oldAmount;
           } else if (oldTx.type === 'transfer') {
-            if (acc.id === oldTx.account_id) bal += oldTx.amount;
-            if (acc.id === oldTx.destination_account_id) bal -= oldTx.amount;
+            if (acc.id === oldTx.account_id) bal += oldAmount;
+            if (acc.id === oldTx.destination_account_id) bal -= oldAmount;
           }
           return { ...acc, balance: bal };
         });
 
         // 2. Terapkan efek saldo transaksi baru
         currentAccounts = currentAccounts.map((acc) => {
-          let bal = acc.balance;
+          let bal = Number(acc.balance) || 0;
           if (newTx.type === 'income' && acc.id === newTx.account_id) {
-            bal += newTx.amount;
+            bal += newAmount;
           } else if (newTx.type === 'expense' && acc.id === newTx.account_id) {
-            bal -= newTx.amount;
+            bal -= newAmount;
           } else if (newTx.type === 'transfer') {
-            if (acc.id === newTx.account_id) bal -= newTx.amount;
-            if (acc.id === newTx.destination_account_id) bal += newTx.amount;
+            if (acc.id === newTx.account_id) bal -= newAmount;
+            if (acc.id === newTx.destination_account_id) bal += newAmount;
           }
           return { ...acc, balance: bal };
         });
@@ -573,39 +611,46 @@ export const useNaviStore = create<NaviStoreState>()(
           accounts: currentAccounts,
         });
 
-        // 4. Sinkronisasi ke Supabase
+        // 4. Sinkronisasi ke Supabase (update transaksi dulu sebelum update saldo akun)
         if (isSupabaseConfigured()) {
           const supabase = createClient();
-          supabase
-            .from('transactions')
-            .update({
-              account_id: newTx.account_id,
-              destination_account_id: newTx.destination_account_id || null,
-              category_id: newTx.category_id || null,
-              user_id: newTx.user_id,
-              type: newTx.type,
-              amount: newTx.amount,
-              transaction_date: newTx.transaction_date,
-              description: newTx.description || null,
-              receipt_url: newTx.receipt_url || null,
-            })
-            .eq('id', id)
-            .then(({ error }) => {
+          void (async () => {
+            try {
+              const { error } = await supabase
+                .from('transactions')
+                .update({
+                  account_id: newTx.account_id,
+                  destination_account_id: newTx.destination_account_id || null,
+                  category_id: newTx.category_id || null,
+                  user_id: newTx.user_id,
+                  type: newTx.type,
+                  amount: newTx.amount,
+                  transaction_date: newTx.transaction_date,
+                  description: newTx.description || null,
+                  receipt_url: newTx.receipt_url || null,
+                })
+                .eq('id', id);
+
               if (error) console.error('Error updating transaction in Supabase:', error);
-            });
 
-          const affectedAccountIds = new Set<string>();
-          if (oldTx.account_id) affectedAccountIds.add(oldTx.account_id);
-          if (oldTx.destination_account_id) affectedAccountIds.add(oldTx.destination_account_id);
-          if (newTx.account_id) affectedAccountIds.add(newTx.account_id);
-          if (newTx.destination_account_id) affectedAccountIds.add(newTx.destination_account_id);
+              const affectedAccountIds = new Set<string>();
+              if (oldTx.account_id) affectedAccountIds.add(oldTx.account_id);
+              if (oldTx.destination_account_id) affectedAccountIds.add(oldTx.destination_account_id);
+              if (newTx.account_id) affectedAccountIds.add(newTx.account_id);
+              if (newTx.destination_account_id) affectedAccountIds.add(newTx.destination_account_id);
 
-          affectedAccountIds.forEach((accId) => {
-            const acc = currentAccounts.find((a) => a.id === accId);
-            if (acc) {
-              supabase.from('accounts').update({ balance: acc.balance }).eq('id', acc.id).then();
+              for (const accId of Array.from(affectedAccountIds)) {
+                const acc = currentAccounts.find((a) => a.id === accId);
+                if (acc) {
+                  await supabase.from('accounts').update({ balance: acc.balance }).eq('id', acc.id);
+                }
+              }
+            } finally {
+              pendingUpsertTxs.delete(id);
             }
-          });
+          })();
+        } else {
+          pendingUpsertTxs.delete(id);
         }
       },
 
@@ -614,20 +659,26 @@ export const useNaviStore = create<NaviStoreState>()(
         const tx = state.transactions.find((t) => t.id === id);
         if (!tx) return;
 
+        txMutationEpoch += 1;
+        pendingUpsertTxs.delete(id);
+        deletedTxTombstones.set(id, Date.now());
+        const txAmount = Number(tx.amount) || 0;
+
         // Rollback saldo akun
         const updatedAccounts = state.accounts.map((acc) => {
+          const bal = Number(acc.balance) || 0;
           if (tx.type === 'income' && acc.id === tx.account_id) {
-            return { ...acc, balance: acc.balance - tx.amount };
+            return { ...acc, balance: bal - txAmount };
           }
           if (tx.type === 'expense' && acc.id === tx.account_id) {
-            return { ...acc, balance: acc.balance + tx.amount };
+            return { ...acc, balance: bal + txAmount };
           }
           if (tx.type === 'transfer') {
             if (acc.id === tx.account_id) {
-              return { ...acc, balance: acc.balance + tx.amount };
+              return { ...acc, balance: bal + txAmount };
             }
             if (acc.id === tx.destination_account_id) {
-              return { ...acc, balance: acc.balance - tx.amount };
+              return { ...acc, balance: bal - txAmount };
             }
           }
           return acc;
@@ -640,17 +691,25 @@ export const useNaviStore = create<NaviStoreState>()(
 
         if (isSupabaseConfigured()) {
           const supabase = createClient();
-          supabase.from('transactions').delete().eq('id', id).then();
-          const updatedSource = updatedAccounts.find((a) => a.id === tx.account_id);
-          if (updatedSource) {
-            supabase.from('accounts').update({ balance: updatedSource.balance }).eq('id', updatedSource.id).then();
-          }
-          if (tx.type === 'transfer' && tx.destination_account_id) {
-            const updatedDest = updatedAccounts.find((a) => a.id === tx.destination_account_id);
-            if (updatedDest) {
-              supabase.from('accounts').update({ balance: updatedDest.balance }).eq('id', updatedDest.id).then();
+          void (async () => {
+            const { error: deleteErr } = await supabase.from('transactions').delete().eq('id', id);
+            if (deleteErr) {
+              console.error('Error deleting transaction from Supabase:', deleteErr);
+            } else {
+              deletedTxTombstones.set(id, Date.now());
             }
-          }
+
+            const updatedSource = updatedAccounts.find((a) => a.id === tx.account_id);
+            if (updatedSource) {
+              await supabase.from('accounts').update({ balance: updatedSource.balance }).eq('id', updatedSource.id);
+            }
+            if (tx.type === 'transfer' && tx.destination_account_id) {
+              const updatedDest = updatedAccounts.find((a) => a.id === tx.destination_account_id);
+              if (updatedDest) {
+                await supabase.from('accounts').update({ balance: updatedDest.balance }).eq('id', updatedDest.id);
+              }
+            }
+          })();
         }
       },
 
@@ -680,13 +739,24 @@ export const useNaviStore = create<NaviStoreState>()(
       },
 
       deleteAccount: (id) => {
-        set((s) => ({
-          accounts: s.accounts.filter((a) => a.id !== id),
-        }));
+        txMutationEpoch += 1;
+        set((s) => {
+          s.transactions.forEach((t) => {
+            if (t.account_id === id || t.destination_account_id === id) {
+              deletedTxTombstones.set(t.id, Date.now());
+            }
+          });
+          return {
+            accounts: s.accounts.filter((a) => a.id !== id),
+            transactions: s.transactions.filter((t) => t.account_id !== id && t.destination_account_id !== id),
+          };
+        });
 
         if (isSupabaseConfigured()) {
           const supabase = createClient();
-          supabase.from('accounts').delete().eq('id', id).then();
+          supabase.from('accounts').delete().eq('id', id).then(({ error }) => {
+            if (error) console.error('Error deleting account from Supabase:', error);
+          });
         }
       },
 
@@ -746,9 +816,13 @@ export const useNaviStore = create<NaviStoreState>()(
       },
 
       deleteCategory: (id) => {
+        txMutationEpoch += 1;
         set((state) => ({
           categories: state.categories.filter((c) => c.id !== id),
           budgets: state.budgets.filter((b) => b.category_id !== id),
+          transactions: state.transactions.map((t) =>
+            t.category_id === id ? { ...t, category_id: null } : t
+          ),
         }));
 
         if (isSupabaseConfigured()) {
@@ -762,11 +836,14 @@ export const useNaviStore = create<NaviStoreState>()(
         }
       },
 
-      setBudget: (categoryId, targetAmount, month = currentMonth, year = currentYear) => {
+      setBudget: (categoryId, targetAmount, month, year) => {
+        const now = new Date();
+        const targetMonth = month ?? now.getMonth() + 1;
+        const targetYear = year ?? now.getFullYear();
         let savedBudget: Budget | undefined;
         set((state) => {
           const existingIndex = state.budgets.findIndex(
-            (b) => b.category_id === categoryId && b.month === month && b.year === year
+            (b) => b.category_id === categoryId && b.month === targetMonth && b.year === targetYear
           );
 
           if (existingIndex >= 0) {
@@ -783,8 +860,8 @@ export const useNaviStore = create<NaviStoreState>()(
               household_id: state.household.id,
               category_id: categoryId,
               target_amount: targetAmount,
-              month,
-              year,
+              month: targetMonth,
+              year: targetYear,
             };
             return { budgets: [...state.budgets, savedBudget] };
           }
@@ -1115,6 +1192,7 @@ export const useNaviStore = create<NaviStoreState>()(
         try {
           const supabase = createClient();
           const state = get();
+          const startEpoch = txMutationEpoch;
 
           // 1. Cek apakah database Supabase masih kosong
           const { data: existingHh } = await supabase
@@ -1148,6 +1226,8 @@ export const useNaviStore = create<NaviStoreState>()(
           const { data: bills } = await supabase.from('recurring_bills').select('*');
           const { data: insts } = await supabase.from('installments').select('*');
 
+          purgeExpiredTombstones();
+
           if (households && households[0]) set({ household: households[0] });
           if (members && members.length > 0) {
             set((s) => ({
@@ -1155,10 +1235,47 @@ export const useNaviStore = create<NaviStoreState>()(
               currentUser: members.find((m) => m.id === s.currentUser.id) || members[0] || s.currentUser,
             }));
           }
-          if (accounts && accounts.length > 0) set({ accounts });
-          if (transactions) set({ transactions });
+
+          // Hanya timpa accounts & transactions jika tidak ada mutasi transaksi lokal selama request berjalan
+          if (txMutationEpoch === startEpoch) {
+            if (accounts && accounts.length > 0) {
+              set({
+                accounts: accounts.map((a) => ({
+                  ...a,
+                  balance: Number(a.balance) || 0,
+                })),
+              });
+            }
+            if (transactions) {
+              const filteredCloudTxs = transactions
+                .filter((t) => !deletedTxTombstones.has(t.id))
+                .map((t) => ({
+                  ...t,
+                  amount: Number(t.amount) || 0,
+                }));
+
+              // Gabungkan transaksi yang baru saja diinput/diubah dan masih menunggu konfirmasi cloud
+              const cloudIds = new Set(filteredCloudTxs.map((t) => t.id));
+              const mergedTxs = filteredCloudTxs.map((t) => pendingUpsertTxs.get(t.id) || t);
+              pendingUpsertTxs.forEach((tx, id) => {
+                if (!cloudIds.has(id) && !deletedTxTombstones.has(id)) {
+                  mergedTxs.unshift(tx);
+                }
+              });
+
+              set({ transactions: mergedTxs });
+            }
+          }
+
           if (categories && categories.length > 0) set({ categories });
-          if (budgets) set({ budgets });
+          if (budgets) {
+            set({
+              budgets: budgets.map((b) => ({
+                ...b,
+                target_amount: Number(b.target_amount) || 0,
+              })),
+            });
+          }
           if (bills) {
             const now = new Date();
             const currentPeriod = getCurrentBillingPeriod(now);

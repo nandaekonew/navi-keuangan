@@ -27,25 +27,28 @@ export function BudgetModal({
   const [targetAmount, setTargetAmount] = useState<number>(0);
   const [targetStr, setTargetStr] = useState<string>('');
 
+  const findCurrentBudget = (catId: string) => {
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+    return budgets.find(
+      (b) => b.category_id === catId && b.month === currentMonth && b.year === currentYear
+    );
+  };
+
   React.useEffect(() => {
-    if (initialCategoryId) {
-      setSelectedCatId(initialCategoryId);
-      const existing = budgets.find((b) => b.category_id === initialCategoryId);
-      if (existing) {
-        setTargetAmount(existing.target_amount);
-        setTargetStr(existing.target_amount.toLocaleString('id-ID'));
-      }
-    } else if (expenseCategories.length > 0) {
-      setSelectedCatId(expenseCategories[0].id);
-      const existing = budgets.find((b) => b.category_id === expenseCategories[0].id);
-      if (existing) {
-        setTargetAmount(existing.target_amount);
-        setTargetStr(existing.target_amount.toLocaleString('id-ID'));
-      } else {
-        setTargetAmount(0);
-        setTargetStr('');
-      }
+    if (!isOpen) return;
+    const catId = initialCategoryId || expenseCategories[0]?.id || '';
+    setSelectedCatId(catId);
+    const existing = catId ? findCurrentBudget(catId) : undefined;
+    if (existing && existing.target_amount > 0) {
+      setTargetAmount(existing.target_amount);
+      setTargetStr(existing.target_amount.toLocaleString('id-ID'));
+    } else {
+      setTargetAmount(0);
+      setTargetStr('');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialCategoryId, isOpen]);
 
   const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -57,8 +60,8 @@ export function BudgetModal({
   const handleCategoryChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const catId = e.target.value;
     setSelectedCatId(catId);
-    const existing = budgets.find((b) => b.category_id === catId);
-    if (existing) {
+    const existing = findCurrentBudget(catId);
+    if (existing && existing.target_amount > 0) {
       setTargetAmount(existing.target_amount);
       setTargetStr(existing.target_amount.toLocaleString('id-ID'));
     } else {

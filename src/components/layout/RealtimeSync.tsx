@@ -8,6 +8,18 @@ export function RealtimeSync() {
   const { syncWithSupabase, resetMonthlyBillsIfNeeded } = useNaviStore();
 
   useEffect(() => {
+    let syncDebounceTimer: number | null = null;
+
+    const scheduleSync = (delayMs = 300) => {
+      if (syncDebounceTimer !== null) {
+        window.clearTimeout(syncDebounceTimer);
+      }
+      syncDebounceTimer = window.setTimeout(() => {
+        syncDebounceTimer = null;
+        syncWithSupabase();
+      }, delayMs);
+    };
+
     // 1. Cek reset tagihan rutin bulanan setiap tanggal 1 & sinkron saat aplikasi dibuka
     resetMonthlyBillsIfNeeded();
     syncWithSupabase();
@@ -16,7 +28,7 @@ export function RealtimeSync() {
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         resetMonthlyBillsIfNeeded();
-        syncWithSupabase();
+        scheduleSync(350);
       }
     };
 
@@ -41,7 +53,7 @@ export function RealtimeSync() {
           { event: '*', schema: 'public' },
           (payload) => {
             console.log('Realtime change detected:', payload);
-            syncWithSupabase();
+            scheduleSync(250);
           }
         )
         .subscribe();
@@ -51,6 +63,9 @@ export function RealtimeSync() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.clearInterval(intervalId);
+      if (syncDebounceTimer !== null) {
+        window.clearTimeout(syncDebounceTimer);
+      }
       if (supabaseClient && supabaseChannel) {
         supabaseClient.removeChannel(supabaseChannel);
       }

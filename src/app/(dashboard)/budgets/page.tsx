@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useNaviStore } from '@/lib/store/useNaviStore';
-import { formatRupiah, getBudgetProgressInfo } from '@/lib/utils';
+import { formatRupiah, getBudgetProgressInfo, isTransactionInMonth } from '@/lib/utils';
 import { BudgetModal } from '@/components/forms/BudgetModal';
 import { CategoryModal } from '@/components/forms/CategoryModal';
 import { resolveCategoryIcon } from '@/lib/categoryIcons';
@@ -36,24 +36,22 @@ export default function BudgetsPage() {
   // Calculate spending per expense category for current month
   const monthlyExpenses = transactions.filter((tx) => {
     if (tx.type !== 'expense') return false;
-    const txDate = new Date(tx.transaction_date);
-    return txDate.getMonth() + 1 === currentMonth && txDate.getFullYear() === currentYear;
+    return isTransactionInMonth(tx.transaction_date, currentMonth, currentYear);
   });
 
   // Calculate earnings per income category for current month
   const monthlyIncomes = transactions.filter((tx) => {
     if (tx.type !== 'income') return false;
-    const txDate = new Date(tx.transaction_date);
-    return txDate.getMonth() + 1 === currentMonth && txDate.getFullYear() === currentYear;
+    return isTransactionInMonth(tx.transaction_date, currentMonth, currentYear);
   });
 
   const budgetItems = expenseCategories.map((cat) => {
     const budget = budgets.find((b) => b.category_id === cat.id && b.month === currentMonth && b.year === currentYear);
     const spent = monthlyExpenses
       .filter((tx) => tx.category_id === cat.id)
-      .reduce((sum, tx) => sum + tx.amount, 0);
+      .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
 
-    const target = budget ? budget.target_amount : 0;
+    const target = budget ? Number(budget.target_amount) || 0 : 0;
     const remaining = target - spent;
     const progress = getBudgetProgressInfo(spent, target);
 

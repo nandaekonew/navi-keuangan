@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useNaviStore } from '@/lib/store/useNaviStore';
-import { formatRupiah, getBudgetProgressInfo } from '@/lib/utils';
+import { formatRupiah, getBudgetProgressInfo, isTransactionInMonth } from '@/lib/utils';
 import { BudgetModal } from '@/components/forms/BudgetModal';
 import { PieChart, ArrowRight, Plus } from 'lucide-react';
 
@@ -18,8 +18,7 @@ export function BudgetProgressList() {
   // Hitung total pengeluaran per kategori bulan ini
   const currentMonthExpenses = transactions.filter((t) => {
     if (t.type !== 'expense') return false;
-    const d = new Date(t.transaction_date);
-    return d.getMonth() + 1 === currentMonth && d.getFullYear() === currentYear;
+    return isTransactionInMonth(t.transaction_date, currentMonth, currentYear);
   });
 
   const budgetedCategories = categories
@@ -30,9 +29,9 @@ export function BudgetProgressList() {
       );
       const spent = currentMonthExpenses
         .filter((t) => t.category_id === cat.id)
-        .reduce((sum, t) => sum + t.amount, 0);
+        .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
 
-      const target = budget ? budget.target_amount : 0;
+      const target = budget ? Number(budget.target_amount) || 0 : 0;
       const progress = getBudgetProgressInfo(spent, target);
 
       return {
