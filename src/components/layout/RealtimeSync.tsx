@@ -5,16 +5,36 @@ import { useNaviStore } from '@/lib/store/useNaviStore';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
 export function RealtimeSync() {
-  const { syncWithSupabase } = useNaviStore();
+  const { syncWithSupabase, resetMonthlyBillsIfNeeded } = useNaviStore();
 
   useEffect(() => {
-    // 1. Langsung sinkron saat aplikasi dibuka di perangkat manapun
+    // 1. Cek reset tagihan rutin bulanan setiap tanggal 1 & sinkron saat aplikasi dibuka
+    resetMonthlyBillsIfNeeded();
     syncWithSupabase();
 
-    // 2. Pasang pendengar Realtime Supabase (WebSocket)
+    // 2. Cek otomatis saat tab/aplikasi kembali aktif (misal berganti hari ke tanggal 1)
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        resetMonthlyBillsIfNeeded();
+        syncWithSupabase();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    // 3. Interval periodik setiap 1 menit jika aplikasi dibiarkan terbuka melewati pergantian bulan
+    const intervalId = window.setInterval(() => {
+      resetMonthlyBillsIfNeeded();
+    }, 60 * 1000);
+
+    // 4. Pasang pendengar Realtime Supabase (WebSocket)
+    let supabaseChannel: ReturnType<ReturnType<typeof createClient>['channel']> | null = null;
+    let supabaseClient: ReturnType<typeof createClient> | null = null;
+
     if (isSupabaseConfigured()) {
-      const supabase = createClient();
-      const channel = supabase
+      supabaseClient = createClient();
+      supabaseChannel = supabaseClient
         .channel('navi-realtime-channel')
         .on(
           'postgres_changes',
@@ -25,12 +45,17 @@ export function RealtimeSync() {
           }
         )
         .subscribe();
-
-      return () => {
-        supabase.removeChannel(channel);
-      };
     }
-  }, [syncWithSupabase]);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+      if (supabaseClient && supabaseChannel) {
+        supabaseClient.removeChannel(supabaseChannel);
+      }
+    };
+  }, [syncWithSupabase, resetMonthlyBillsIfNeeded]);
 
   return null;
 }

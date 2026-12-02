@@ -1,31 +1,31 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNaviStore } from '@/lib/store/useNaviStore';
 import { formatRupiah, formatDateIndo } from '@/lib/utils';
+import { isBillPaidForCurrentMonth } from '@/lib/billUtils';
 import { BillModal } from '@/components/forms/BillModal';
 import { Modal } from '@/components/ui/Modal';
 import { RecurringBill } from '@/types';
 import {
-  CheckSquare,
   CheckCircle2,
   Circle,
   Plus,
   Calendar,
-  AlertCircle,
   Trash2,
   Building2,
   Pencil,
+  RotateCw,
 } from 'lucide-react';
 
 export default function BillsPage() {
   const {
     recurringBills,
     accounts,
-    categories,
     payRecurringBill,
     toggleBillPaidStatus,
     deleteRecurringBill,
+    resetMonthlyBillsIfNeeded,
   } = useNaviStore();
 
   const [isBillModalOpen, setIsBillModalOpen] = useState(false);
@@ -34,16 +34,30 @@ export default function BillsPage() {
   const [payingBillId, setPayingBillId] = useState<string | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id || '');
 
-  const filteredBills = recurringBills.filter((b) => {
-    if (filterStatus === 'unpaid') return !b.is_paid;
-    if (filterStatus === 'paid') return b.is_paid;
+  useEffect(() => {
+    resetMonthlyBillsIfNeeded();
+  }, [resetMonthlyBillsIfNeeded]);
+
+  const currentPeriodLabel = new Date().toLocaleDateString('id-ID', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const billsWithStatus = recurringBills.map((bill) => ({
+    ...bill,
+    isPaidThisMonth: isBillPaidForCurrentMonth(bill),
+  }));
+
+  const filteredBills = billsWithStatus.filter((b) => {
+    if (filterStatus === 'unpaid') return !b.isPaidThisMonth;
+    if (filterStatus === 'paid') return b.isPaidThisMonth;
     return true;
   });
 
-  const totalBillAmount = recurringBills.reduce((sum, b) => sum + b.amount, 0);
-  const unpaidTotal = recurringBills
-    .filter((b) => !b.is_paid)
-    .reduce((sum, b) => sum + b.amount, 0);
+  const totalBillAmount = billsWithStatus.reduce((sum, b) => sum + b.amount, 0);
+  const unpaidBills = billsWithStatus.filter((b) => !b.isPaidThisMonth);
+  const paidBills = billsWithStatus.filter((b) => b.isPaidThisMonth);
+  const unpaidTotal = unpaidBills.reduce((sum, b) => sum + b.amount, 0);
 
   const billToPay = recurringBills.find((b) => b.id === payingBillId);
 
@@ -62,12 +76,19 @@ export default function BillsPage() {
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
             Checklist Tagihan Rutin Bulanan
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Kewajiban bulanan keluarga (Listrik PLN, WiFi, PDAM, SPP Sekolah, BPJS)
-          </p>
+          <div className="flex flex-wrap items-center gap-2 mt-1">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Kewajiban bulanan keluarga • Periode <span className="font-semibold text-slate-700 dark:text-slate-200">{currentPeriodLabel}</span>
+            </p>
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+              <RotateCw className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Reset otomatis tiap tgl 1</span>
+            </span>
+          </div>
         </div>
 
         <button
+          type="button"
           onClick={() => {
             setBillToEdit(null);
             setIsBillModalOpen(true);
@@ -75,7 +96,7 @@ export default function BillsPage() {
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-500/20 transition self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
-          <span>+ Tambah Tagihan</span>
+          <span>Tambah Tagihan</span>
         </button>
       </div>
 
@@ -89,7 +110,7 @@ export default function BillsPage() {
             {formatRupiah(totalBillAmount)}
           </div>
           <span className="text-[11px] text-slate-500 mt-1 block">
-            {recurringBills.length} pos tagihan terdaftar
+            {billsWithStatus.length} pos tagihan terdaftar
           </span>
         </div>
 
@@ -100,8 +121,8 @@ export default function BillsPage() {
           <div className="text-2xl font-black text-amber-600">
             {formatRupiah(unpaidTotal)}
           </div>
-          <span className="text-[11px] text-amber-700 font-medium mt-1 block">
-            {recurringBills.filter((b) => !b.is_paid).length} tagihan menunggu pembayaran
+          <span className="text-[11px] text-amber-700 dark:text-amber-400 font-medium mt-1 block">
+            {unpaidBills.length} tagihan menunggu pembayaran
           </span>
         </div>
 
@@ -112,8 +133,8 @@ export default function BillsPage() {
           <div className="text-2xl font-black text-emerald-600">
             {formatRupiah(totalBillAmount - unpaidTotal)}
           </div>
-          <span className="text-[11px] text-emerald-700 font-medium mt-1 block">
-            {recurringBills.filter((b) => b.is_paid).length} tagihan telah diselesaikan
+          <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium mt-1 block">
+            {paidBills.length} tagihan telah diselesaikan
           </span>
         </div>
       </div>
@@ -121,6 +142,7 @@ export default function BillsPage() {
       {/* Filter Tabs */}
       <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl w-fit">
         <button
+          type="button"
           onClick={() => setFilterStatus('all')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
             filterStatus === 'all'
@@ -128,9 +150,10 @@ export default function BillsPage() {
               : 'text-slate-500'
           }`}
         >
-          Semua ({recurringBills.length})
+          Semua ({billsWithStatus.length})
         </button>
         <button
+          type="button"
           onClick={() => setFilterStatus('unpaid')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
             filterStatus === 'unpaid'
@@ -138,9 +161,10 @@ export default function BillsPage() {
               : 'text-slate-500'
           }`}
         >
-          Belum Bayar ({recurringBills.filter((b) => !b.is_paid).length})
+          Belum Bayar ({unpaidBills.length})
         </button>
         <button
+          type="button"
           onClick={() => setFilterStatus('paid')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
             filterStatus === 'paid'
@@ -148,7 +172,7 @@ export default function BillsPage() {
               : 'text-slate-500'
           }`}
         >
-          Sudah Lunas ({recurringBills.filter((b) => b.is_paid).length})
+          Sudah Lunas ({paidBills.length})
         </button>
       </div>
 
@@ -158,6 +182,7 @@ export default function BillsPage() {
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400 space-y-2">
             <p>Belum ada tagihan rutin yang terdaftar pada filter ini.</p>
             <button
+              type="button"
               onClick={() => {
                 setBillToEdit(null);
                 setIsBillModalOpen(true);
@@ -170,13 +195,13 @@ export default function BillsPage() {
         ) : (
           filteredBills.map((bill) => {
             const account = accounts.find((a) => a.id === bill.preferred_account_id);
-            const category = categories.find((c) => c.id === bill.category_id);
+            const isPaid = bill.isPaidThisMonth;
 
             return (
               <div
                 key={bill.id}
                 className={`p-4 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                  bill.is_paid
+                  isPaid
                     ? 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800/60 opacity-80'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-sm'
                 }`}
@@ -185,7 +210,7 @@ export default function BillsPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!bill.is_paid) {
+                      if (!isPaid) {
                         setPayingBillId(bill.id);
                         setSelectedAccountId(bill.preferred_account_id || accounts[0]?.id || '');
                       } else {
@@ -194,7 +219,7 @@ export default function BillsPage() {
                     }}
                     className="mt-0.5 text-slate-400 hover:text-emerald-600 transition shrink-0"
                   >
-                    {bill.is_paid ? (
+                    {isPaid ? (
                       <CheckCircle2 className="w-6 h-6 text-emerald-600" />
                     ) : (
                       <Circle className="w-6 h-6" />
@@ -205,7 +230,7 @@ export default function BillsPage() {
                     <div className="flex items-center gap-2">
                       <h3
                         className={`font-bold text-sm ${
-                          bill.is_paid
+                          isPaid
                             ? 'line-through text-slate-400'
                             : 'text-slate-900 dark:text-white'
                         }`}
@@ -214,12 +239,12 @@ export default function BillsPage() {
                       </h3>
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          bill.is_paid
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-amber-100 text-amber-700'
+                          isPaid
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
                         }`}
                       >
-                        {bill.is_paid ? 'Lunas' : 'Menunggu Bayar'}
+                        {isPaid ? 'Lunas' : 'Menunggu Bayar'}
                       </span>
                     </div>
 
@@ -243,6 +268,14 @@ export default function BillsPage() {
                           <span className="italic text-slate-400">{bill.notes}</span>
                         </>
                       )}
+                      {!isPaid && bill.last_paid_at && (
+                        <>
+                          <span>•</span>
+                          <span className="text-[11px] text-slate-400">
+                            Terakhir lunas: {formatDateIndo(bill.last_paid_at.split('T')[0])}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -257,8 +290,9 @@ export default function BillsPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {!bill.is_paid ? (
+                    {!isPaid ? (
                       <button
+                        type="button"
                         onClick={() => {
                           setPayingBillId(bill.id);
                           setSelectedAccountId(bill.preferred_account_id || accounts[0]?.id || '');
@@ -269,6 +303,7 @@ export default function BillsPage() {
                       </button>
                     ) : (
                       <button
+                        type="button"
                         onClick={() => toggleBillPaidStatus(bill.id)}
                         className="px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 transition"
                       >
@@ -277,6 +312,7 @@ export default function BillsPage() {
                     )}
 
                     <button
+                      type="button"
                       onClick={() => {
                         setBillToEdit(bill);
                         setIsBillModalOpen(true);
@@ -289,6 +325,7 @@ export default function BillsPage() {
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => {
                         if (confirm(`Hapus tagihan rutin "${bill.name}"?`)) {
                           deleteRecurringBill(bill.id);

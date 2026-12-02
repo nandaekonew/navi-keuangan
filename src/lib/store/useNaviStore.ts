@@ -14,6 +14,7 @@ import {
   UserPersona,
 } from '@/types';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
+import { getCurrentBillingPeriod, normalizeRecurringBillsForMonth } from '@/lib/billUtils';
 
 // Initial realistic default data for Keluarga Nanda
 const initialHousehold: Household = {
@@ -279,6 +280,7 @@ interface NaviStoreState {
   budgets: Budget[];
   recurringBills: RecurringBill[];
   installments: Installment[];
+  lastBillsResetPeriod: string | null;
   
   // UI States
   isQuickInputOpen: boolean;
@@ -322,6 +324,7 @@ interface NaviStoreState {
   payRecurringBill: (billId: string, accountId?: string) => void;
   toggleBillPaidStatus: (billId: string) => void;
   deleteRecurringBill: (billId: string) => void;
+  resetMonthlyBillsIfNeeded: () => void;
 
   // Cicilan (Installments)
   addInstallment: (installment: Omit<Installment, 'id' | 'created_at'>) => void;
@@ -346,6 +349,7 @@ export const useNaviStore = create<NaviStoreState>()(
       budgets: initialBudgets,
       recurringBills: initialBills,
       installments: initialInstallments,
+      lastBillsResetPeriod: getCurrentBillingPeriod(),
       isQuickInputOpen: false,
       isTransferOpen: false,
       isMobileDrawerOpen: false,
@@ -932,6 +936,34 @@ export const useNaviStore = create<NaviStoreState>()(
         }
       },
 
+      resetMonthlyBillsIfNeeded: () => {
+        const state = get();
+        const now = new Date();
+        const currentPeriod = getCurrentBillingPeriod(now);
+        const { bills: normalizedBills, resetIds } = normalizeRecurringBillsForMonth(
+          state.recurringBills,
+          now
+        );
+
+        if (resetIds.length > 0 || state.lastBillsResetPeriod !== currentPeriod) {
+          set({
+            recurringBills: normalizedBills,
+            lastBillsResetPeriod: currentPeriod,
+          });
+        }
+
+        if (resetIds.length > 0 && isSupabaseConfigured()) {
+          const supabase = createClient();
+          supabase
+            .from('recurring_bills')
+            .update({ is_paid: false })
+            .in('id', resetIds)
+            .then(({ error }) => {
+              if (error) console.error('Error resetting monthly bills in Supabase:', error);
+            });
+        }
+      },
+
       addInstallment: (installmentData) => {
         const newInst: Installment = {
           ...installmentData,
@@ -1097,7 +1129,8 @@ export const useNaviStore = create<NaviStoreState>()(
             await supabase.from('accounts').upsert(state.accounts);
             await supabase.from('categories').upsert(state.categories);
             await supabase.from('budgets').upsert(state.budgets);
-            await supabase.from('recurring_bills').upsert(state.recurringBills);
+            const { bills: normalizedInitialBills } = normalizeRecurringBillsForMonth(state.recurringBills);
+            await supabase.from('recurring_bills').upsert(normalizedInitialBills);
             await supabase.from('transactions').upsert(state.transactions);
             return;
           }
@@ -1126,7 +1159,24 @@ export const useNaviStore = create<NaviStoreState>()(
           if (transactions) set({ transactions });
           if (categories && categories.length > 0) set({ categories });
           if (budgets) set({ budgets });
-          if (bills) set({ recurringBills: bills });
+          if (bills) {
+            const now = new Date();
+            const currentPeriod = getCurrentBillingPeriod(now);
+            const { bills: normalizedBills, resetIds } = normalizeRecurringBillsForMonth(bills, now);
+            set({
+              recurringBills: normalizedBills,
+              lastBillsResetPeriod: currentPeriod,
+            });
+            if (resetIds.length > 0) {
+              const { error: resetErr } = await supabase
+                .from('recurring_bills')
+                .update({ is_paid: false })
+                .in('id', resetIds);
+              if (resetErr) {
+                console.error('Error syncing monthly reset bills to Supabase:', resetErr);
+              }
+            }
+          }
           if (insts) set({ installments: insts });
         } catch (e) {
           console.error('Error syncing with Supabase:', e);
@@ -1135,6 +1185,9 @@ export const useNaviStore = create<NaviStoreState>()(
     }),
     {
       name: 'navi-keuangan-storage',
+      onRehydrateStorage: () => (state) => {
+        state?.resetMonthlyBillsIfNeeded();
+      },
       partialize: (state) => ({
         household: state.household,
         currentUser: state.currentUser,
@@ -1145,6 +1198,7 @@ export const useNaviStore = create<NaviStoreState>()(
         budgets: state.budgets,
         recurringBills: state.recurringBills,
         installments: state.installments,
+        lastBillsResetPeriod: state.lastBillsResetPeriod,
       }),
     }
   )

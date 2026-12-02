@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useNaviStore } from '@/lib/store/useNaviStore';
 import { formatRupiah } from '@/lib/utils';
+import { isBillPaidForCurrentMonth } from '@/lib/billUtils';
 import { BillModal } from '@/components/forms/BillModal';
 import {
   CheckSquare,
@@ -18,7 +19,7 @@ export function BillsQuickWidget() {
   const { recurringBills, payRecurringBill, toggleBillPaidStatus, accounts } = useNaviStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const unpaidCount = recurringBills.filter((b) => !b.is_paid).length;
+  const unpaidCount = recurringBills.filter((b) => !isBillPaidForCurrentMonth(b)).length;
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -39,7 +40,7 @@ export function BillsQuickWidget() {
               )}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Centang untuk bayar & otomatis potong saldo
+              Centang untuk bayar • Reset otomatis tiap tgl 1
             </p>
           </div>
         </div>
@@ -61,11 +62,12 @@ export function BillsQuickWidget() {
         <div className="space-y-2.5">
           {recurringBills.slice(0, 4).map((bill) => {
             const account = accounts.find((a) => a.id === bill.preferred_account_id);
+            const isPaid = isBillPaidForCurrentMonth(bill);
             return (
               <div
                 key={bill.id}
                 className={`flex items-center justify-between gap-3 p-3 rounded-2xl border transition-all ${
-                  bill.is_paid
+                  isPaid
                     ? 'bg-slate-50/60 dark:bg-slate-800/30 border-slate-100 dark:border-slate-800/60 opacity-70'
                     : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 shadow-sm'
                 }`}
@@ -74,16 +76,16 @@ export function BillsQuickWidget() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!bill.is_paid) {
+                      if (!isPaid) {
                         payRecurringBill(bill.id);
                       } else {
                         toggleBillPaidStatus(bill.id);
                       }
                     }}
-                    title={bill.is_paid ? 'Tandai belum bayar' : 'Klik untuk bayar sekarang'}
+                    title={isPaid ? 'Tandai belum bayar' : 'Klik untuk bayar sekarang'}
                     className="text-slate-400 hover:text-emerald-600 transition shrink-0"
                   >
-                    {bill.is_paid ? (
+                    {isPaid ? (
                       <CheckCircle2 className="w-5 h-5 text-emerald-600" />
                     ) : (
                       <Circle className="w-5 h-5" />
@@ -93,7 +95,7 @@ export function BillsQuickWidget() {
                   <div className="min-w-0 flex-1">
                     <div
                       className={`text-xs font-bold truncate ${
-                        bill.is_paid
+                        isPaid
                           ? 'line-through text-slate-400'
                           : 'text-slate-800 dark:text-slate-200'
                       }`}
@@ -122,12 +124,12 @@ export function BillsQuickWidget() {
                 <div className="text-right shrink-0 pl-2">
                   <div
                     className={`text-xs font-black tracking-tight ${
-                      bill.is_paid ? 'text-slate-400' : 'text-slate-900 dark:text-white'
+                      isPaid ? 'text-slate-400' : 'text-slate-900 dark:text-white'
                     }`}
                   >
                     {formatRupiah(bill.amount)}
                   </div>
-                  {!bill.is_paid ? (
+                  {!isPaid ? (
                     <button
                       type="button"
                       onClick={() => payRecurringBill(bill.id)}

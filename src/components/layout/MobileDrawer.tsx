@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useNaviStore } from '@/lib/store/useNaviStore';
+import { isBillPaidForCurrentMonth } from '@/lib/billUtils';
 import { usePWA } from '@/components/pwa/PWAProvider';
 import {
   LayoutDashboard,
@@ -62,7 +63,7 @@ export function MobileDrawer({ isOpen, onClose }: MobileDrawerProps = {}) {
   if (!activeIsOpen) return null;
 
   const isSuami = currentUser?.persona === 'suami';
-  const unpaidBillsCount = recurringBills.filter((b) => !b.is_paid).length;
+  const unpaidBillsCount = recurringBills.filter((b) => !isBillPaidForCurrentMonth(b)).length;
   const activeInstallmentsCount = installments.length;
 
   const handleCopyCode = () => {
